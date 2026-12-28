@@ -8,6 +8,7 @@ Third-party components retain their own licenses. The bundled Gradle Wrapper's l
 | --- | --- |
 | Gradle Wrapper | https://github.com/gradle/gradle |
 | Android / Kotlin | https://developer.android.com/build · https://github.com/JetBrains/kotlin |
+| AndroidX Core (FileProvider) | https://developer.android.com/jetpack/androidx/releases/core |
 | OkHttp | https://github.com/square/okhttp |
 | JUnit / Robolectric | https://github.com/junit-team/junit4 · https://github.com/robolectric/robolectric |
 | aiohttp / cryptography | https://github.com/aio-libs/aiohttp · https://github.com/pyca/cryptography |

@@ -1,32 +1,39 @@
 package org.watchchat.app
 
-import okhttp3.Call
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
+
+internal data class WatchRelease(val version: String, val bytes: Long) {
+    val fileName = "chatgpt-watch-$version.apk"
+    val baseUrl = "${BuildConfig.WATCHCHAT_REPOSITORY}/releases/download/v$version/"
+}
 
 internal object ReleaseUpdates {
-    private const val ENDPOINT = "https://api.github.com/repos/cyuni1996/chatgpt-watch/releases/latest"
-    private const val MAX_RESPONSE_BYTES = 256 * 1024L
+    val endpoint = "https://api.github.com/repos/${BuildConfig.WATCHCHAT_REPOSITORY.removePrefix("https://github.com/")}/releases/latest"
+    const val MAX_APK_BYTES = 64L * 1024 * 1024
     private val versionPattern = Regex("v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)")
-    private val http = OkHttpClient.Builder()
-        .callTimeout(6,TimeUnit.SECONDS)
-        .followRedirects(false)
-        .retryOnConnectionFailure(false)
-        .build()
 
-    fun request(): Call = http.newCall(Request.Builder().url(ENDPOINT)
-        .header("Accept","application/vnd.github+json")
-        .header("User-Agent","WatchChat-UpdateCheck")
-        .build())
+    fun parse(release: JSONObject, installed: String): WatchRelease? {
+        require(!release.getBoolean("draft") && !release.getBoolean("prerelease"))
+        val tag = release.getString("tag_name")
+        require(tag.startsWith("v") && versionParts(tag) != null && versionParts(installed) != null)
+        val version = newerVersion(release, installed) ?: return null
+        val assets = release.getJSONArray("assets")
+        val expected = WatchRelease(version, 0)
+        fun size(name: String): Long {
+            val asset = (0 until assets.length()).map { assets.getJSONObject(it) }
+                .single { it.getString("name") == name }
+            require(asset.getString("browser_download_url") == expected.baseUrl + name)
+            return asset.getLong("size")
+        }
+        require(size("SHA256SUMS") in 1..16384L)
+        val bytes = size(expected.fileName)
+        require(bytes in 1..MAX_APK_BYTES)
+        return expected.copy(bytes = bytes)
+    }
 
-    fun newerVersion(response: Response, installed: String): String? {
-        if (!response.isSuccessful) return null
-        val source = response.body?.source() ?: return null
-        if (source.request(MAX_RESPONSE_BYTES + 1)) return null
-        return newerVersion(JSONObject(source.readUtf8()),installed)
+    fun checksum(sums: String, name: String): String {
+        val entry = Regex("([a-fA-F0-9]{64}) [ *]${Regex.escape(name)}")
+        return sums.lineSequence().mapNotNull { entry.matchEntire(it)?.groupValues?.get(1) }.single().lowercase()
     }
 
     fun newerVersion(release: JSONObject, installed: String): String? {

@@ -1,5 +1,11 @@
 # Changelog / 更新记录
 
+## 0.14.2
+
+仅发布手表端。手表会校验下载摘要、包名、版本和签名，校验通过后由系统确认安装。使用新证书的 v0.14.1 可在「设置 → 在线更新」下载本版并确认安装。此次更新沿用同一签名，版本号升至 62，未更改聊天协议。其他签名的安装包无法直接覆盖，请先保留旧应用并核对来源。
+
+Watch-only release. On v0.14.1 signed with the same certificate, open Settings → Online update and confirm installation. This build increments the Android version code to 62 without changing the chat protocol. Installations signed with another key cannot update in place.
+
 ## 0.13.10
 
 - Send watch answers through the desktop question flow so Codex can resolve its prompt and display the answer normally.

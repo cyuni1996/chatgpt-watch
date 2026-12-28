@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <style name="WatchChatTheme" parent="android:style/Theme.DeviceDefault.NoActionBar">
         <!-- The app owns the panel back stack, so a swipe must not finish the Activity. -->
         <item name="android:windowSwipeToDismiss">false</item>
+        <item name="android:windowBackground">#100E1D</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">#100E1D</item>
+        <item name="android:windowSplashScreenAnimatedIcon" tools:targetApi="31">@android:color/transparent</item>
     </style>
 </resources>

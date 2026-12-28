@@ -18,4 +18,15 @@ class PollPolicyTest {
         assertTrue(delays.drop(5).all { it==30_000L })
         assertEquals(1_200L,PollPolicy.delayMillis(true,false,0))
     }
+
+    @Test fun backgroundPollingSlowsDownUnlessRealtimeIsEnabled() {
+        assertEquals(15_000L, PollPolicy.speechDelayMillis(false, false, 0))
+        assertEquals(5_000L, PollPolicy.speechDelayMillis(true, false, 0))
+        assertEquals(1_200L, PollPolicy.speechDelayMillis(true, true, 0))
+        assertEquals(15_000L, PollPolicy.taskDelayMillis(false, false, 0))
+        assertEquals(8_000L, PollPolicy.taskDelayMillis(true, false, 0))
+        assertEquals(2_500L, PollPolicy.taskDelayMillis(true, true, 0))
+        assertEquals(60_000L, PollPolicy.taskDelayMillis(true, false, 5))
+        assertEquals(30_000L, PollPolicy.taskDelayMillis(true, true, 5))
+    }
 }

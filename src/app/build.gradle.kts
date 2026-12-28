@@ -1,4 +1,5 @@
 import java.util.Properties
+import groovy.json.JsonSlurper
 
 plugins {
     alias(libs.plugins.android.application)
@@ -10,8 +11,13 @@ val localSettings = Properties().apply {
     if (file.isFile) file.inputStream().use { load(it) }
 }
 val localApplicationId = localSettings.getProperty("watchchat.applicationId")?.takeIf { it.isNotBlank() }
+val releaseIdentity = JsonSlurper().parse(rootProject.file("release_identity.json")) as Map<*, *>
 
 layout.buildDirectory.set(rootProject.layout.buildDirectory.dir("app"))
+val legalAssets = tasks.register<Sync>("generateLegalAssets") {
+    from(rootProject.file("../LICENSE"), rootProject.file("../AUTHORS.md"), rootProject.file("../docs/THIRD_PARTY_NOTICES.md"))
+    into(layout.buildDirectory.dir("generated/legalAssets"))
+}
 
 android {
     namespace = "org.watchchat.app"
@@ -20,9 +26,15 @@ android {
         applicationId = localApplicationId ?: "org.watchchat.app"
         minSdk = 30
         targetSdk = 34
-        versionCode = 29
-        versionName = "0.13.10"
+        versionCode = 62
+        versionName = "0.14.2"
+        buildConfigField("String", "APK_SIGNER_SHA256", "\"${releaseIdentity["apkSignerSha256"]}\"")
+        buildConfigField("String", "WATCHCHAT_AUTHOR", "\"${releaseIdentity["author"]}\"")
+        buildConfigField("String", "WATCHCHAT_REPOSITORY", "\"https://github.com/${releaseIdentity["repository"]}\"")
+        buildConfigField("String", "WATCHCHAT_LICENSE", "\"${releaseIdentity["license"]}\"")
     }
+    buildFeatures { buildConfig = true }
+    sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/legalAssets"))
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -46,7 +58,10 @@ android {
     }
 }
 
+tasks.named("preBuild") { dependsOn(legalAssets) }
+
 dependencies {
+    implementation("androidx.core:core:1.13.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")

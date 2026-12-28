@@ -54,6 +54,11 @@ object DragonGlyphs {
             "down" -> path(-5f,-2f,0f,3f,5f,-2f)
             "check" -> path(-6f,0f,-2f,4f,6f,-5f)
             "speaker" -> { path(-7f,-3f,-3f,-3f,1f,-7f,1f,7f,-3f,3f,-7f,3f,-7f,-3f);c.drawArc(0f,-6f,10f,6f,-65f,130f,false,p) }
+            "bell" -> {
+                c.drawArc(-5f,-6f,5f,4f,180f,180f,false,p)
+                path(-5f,-1f,-5f,2f,-7f,5f,7f,5f,5f,2f,5f,-1f)
+                c.drawArc(-2f,5f,2f,9f,0f,180f,false,p)
+            }
             "type" -> { path(-7f,6f,-3f,-6f,1f,6f);line(-5f,2f,-1f,2f);c.drawOval(3f,0f,8f,6f,p);line(8f,0f,8f,6f) }
             "link" -> { c.save();c.rotate(-35f);c.drawRoundRect(-7f,-3f,1f,3f,3f,3f,p);c.drawRoundRect(-1f,-3f,7f,3f,3f,3f,p);c.restore() }
             "gesture" -> { path(-6f,5f,-6f,0f,-3f,2f,-3f,-5f);c.drawArc(-3f,-7f,1f,-3f,180f,180f,false,p);path(1f,-5f,1f,-1f,6f,1f,6f,5f,3f,8f,-2f,8f,-6f,5f) }

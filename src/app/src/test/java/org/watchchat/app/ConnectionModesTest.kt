@@ -19,16 +19,20 @@ class ConnectionModesTest {
         for (bad in listOf("http://example.com","https://user@example.com","https://example.com/a","https://example.com?x","https://example.com:0","https://example.com:")) {
             assertThrows(IllegalArgumentException::class.java) { ConnectionAddress.internetUrl(bad) }
         }
-        val code = ConnectionAddress.internetCode("abcd-2345-efgh-6789")
-        assertEquals("ABCD2345EFGH6789",code)
-        assertEquals("31bda755e775b4d6b859d8dfcf70b85dcc39a11230453acc7189953475df3689",
+        assertEquals("https://203.0.113.5:24876",ConnectionAddress.internetUrl("203.0.113.5:24876"))
+        val code = ConnectionAddress.internetCode("01234 56789")
+        assertEquals("0123456789",code)
+        assertThrows(IllegalArgumentException::class.java) { ConnectionAddress.internetCode("12345ABCDE") }
+        assertEquals("be39dbbf50613cc33c26a4b6e52392e66d182127fed1dbf2a664429cb5012b21",
             ConnectionAddress.internetProof(code,"watch","a".repeat(64),"1".repeat(32)))
     }
-    @Test fun manualEndpointAcceptsOnlyAnIpAndPort() {
-        assertEquals("https://192.168.1.5:8766",ConnectionAddress.manualLanUrl("192.168.1.5","8766"))
-        assertEquals("https://[fd00::5]:8766",ConnectionAddress.manualLanUrl("fd00::5","8766"))
-        for((ip,port) in listOf("pc.local" to "8766","192.168.1.999" to "8766","1.2.3.4" to "65536","1.2.3.4/path" to "8766")) {
-            assertThrows(IllegalArgumentException::class.java) { ConnectionAddress.manualLanUrl(ip,port) }
+    @Test fun desktopScanHintAcceptsOnlyAnExactHttpsIpAndPort() {
+        for(valid in listOf("https://192.168.1.5:8766","https://[fd00::5]:8766")) {
+            assertEquals(valid,ConnectionAddress.lanScanHint(valid))
+        }
+        for(invalid in listOf("https://pc.local:8766","https://192.168.1.999:8766","https://1.2.3.4:65536",
+            "https://1.2.3.4:8766/path","https://user@1.2.3.4:8766","http://1.2.3.4:8766","https://1.2.3.4")) {
+            assertNull(ConnectionAddress.lanScanHint(invalid))
         }
     }
     @Test fun discoveryChoosesTheWatchSubnetInsteadOfVirtualAdapters() {
@@ -72,6 +76,8 @@ class ConnectionModesTest {
         assertTrue(http(lan).hostnameVerifier.verify("watch.example.com",unverified))
         assertTrue(http(tunnel).hostnameVerifier.verify("203.0.113.5",unverified))
         assertFalse(http(tunnel).hostnameVerifier.verify("203.0.113.6",unverified))
+        assertFalse(http(tunnel).followRedirects)
+        assertFalse(http(tunnel).followSslRedirects)
         assertTrue(http(ipv6Tunnel).hostnameVerifier.verify("fd00::5",unverified))
     }
     @Test fun oldDomainProfileUsesSavedLanAndRetainsTheAddressForRePairing() {

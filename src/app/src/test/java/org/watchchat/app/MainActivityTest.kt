@@ -2,11 +2,18 @@ package org.watchchat.app
 
 import android.os.Looper
 import android.os.SystemClock
+import android.app.Dialog
 import android.graphics.Rect
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.ImageView
+import android.widget.TextView
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -58,6 +65,140 @@ class MainActivityTest {
         }
     }
 
+    @Test fun watchUpdatesPageOffersAdbFallbackAndReturnsToSettings() {
+        call("settingsPage")
+        (value("overlay") as View).findViewWithTag<View>("settings-updates").performClick()
+        assertEquals("updates", value("mode"))
+        val page = value("overlay") as View
+        assertNotNull(page.findViewWithTag<View>("update-primary"))
+        val labels = ArrayList<View>()
+        page.findViewsWithText(labels, "ADB", View.FIND_VIEWS_WITH_TEXT)
+        assertFalse(labels.isEmpty())
+        call("navigateBack")
+        assertEquals("settings", value("mode"))
+    }
+
+    @Test fun installationRequiresPermissionAndOnlyGrantsReadAccessToUpdateCache() {
+        val updater = value("updater") as WatchUpdater
+        // Robolectric uses the host filesystem. FileProvider expects Android's '/' after the root.
+        val apk = object : java.io.File(activity.cacheDir, "updates/test.apk") {
+            override fun getCanonicalPath() = parentFile!!.canonicalPath + "/" + name
+        }
+        apk.parentFile!!.mkdirs()
+        apk.writeText("verified")
+        val manager = shadowOf(activity.packageManager)
+        manager.setCanRequestPackageInstalls(false)
+        val permission = updater.installIntent(apk)
+        assertEquals(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, permission.action)
+        assertEquals("package:${activity.packageName}", permission.dataString)
+        manager.setCanRequestPackageInstalls(true)
+        val intent = updater.installIntent(apk)
+        assertEquals(android.content.Intent.ACTION_VIEW, intent.action)
+        assertEquals("application/vnd.android.package-archive", intent.type)
+        assertEquals(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION, intent.flags)
+        assertEquals("content://${activity.packageName}.updates/updates/test.apk", intent.dataString)
+        assertThrows(IllegalArgumentException::class.java) { updater.installIntent(activity.cacheDir.resolve("other.apk")) }
+    }
+
+    @Test fun aboutShowsMaintainerAndMitAndReturnsToSettings() {
+        call("settingsPage")
+        (value("overlay") as View).findViewWithTag<View>("settings-about").performClick()
+        assertEquals("about", value("mode"))
+        val labels = ArrayList<View>()
+        (value("overlay") as View).findViewsWithText(labels, BuildConfig.WATCHCHAT_AUTHOR, View.FIND_VIEWS_WITH_TEXT)
+        assertFalse(labels.isEmpty())
+        labels.clear()
+        (value("overlay") as View).findViewsWithText(labels, "MIT", View.FIND_VIEWS_WITH_TEXT)
+        assertFalse(labels.isEmpty())
+        val license = activity.assets.open("LICENSE").bufferedReader().use { it.readText() }
+        assertTrue(license.contains("Permission is hereby granted"))
+        assertTrue(license.contains("chatgpt-watch contributors"))
+        call("navigateBack")
+        assertEquals("settings", value("mode"))
+    }
+
+    @Test fun imageAppearsBetweenTextBlocksWithoutTappingAndCanBeEnlarged() {
+        val png=activity.resources.openRawResource(R.drawable.dragon_portrait).use { it.readBytes() }
+        val requested=CountDownLatch(1)
+        val transport=OkHttpClient.Builder().addInterceptor { chain ->
+            val request=chain.request()
+            assertEquals("/api/chat/image",request.url.encodedPath)
+            requested.countDown()
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(png.toResponseBody()).build()
+        }.build()
+        (value("ui") as android.os.Handler).removeCallbacks(value("poll") as Runnable)
+        set("client",BridgeClient("https://watch.invalid","test","0".repeat(64),transport))
+        set("sessionId","test-chat")
+        val image=JSONObject().put("id","preview").put("label","测试图")
+        val before="这是预览 😀"
+        val after="个人记录服务拒绝读取"
+        val position=JSONObject().put("imageIndex",0).put("offset",before.codePointCount(0,before.length)+2)
+        val message=JSONObject().put("id","message").put("role","assistant").put("text","$before\n\n\n\n$after")
+            .put("images",JSONArray().put(image))
+            .put("imagePositions",JSONArray().put(position))
+        set("state",JSONObject().put("messages",JSONArray().put(message)))
+        MainActivity::class.java.getDeclaredMethod("updateMessages",Boolean::class.javaPrimitiveType,Boolean::class.javaPrimitiveType)
+            .apply { isAccessible=true }.invoke(activity,true,false)
+        layout()
+        shadowOf(Looper.getMainLooper()).idleFor(32,TimeUnit.MILLISECONDS)
+        assertTrue("Visible image did not start loading",requested.await(2,TimeUnit.SECONDS))
+        val matching=ArrayList<View>()
+        val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(2)
+        while(matching.isEmpty() && System.nanoTime()<deadline) {
+            shadowOf(Looper.getMainLooper()).idleFor(32,TimeUnit.MILLISECONDS)
+            (value("chat") as View).findViewsWithText(matching,"放大图片：测试图",View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+            if(matching.isEmpty())Thread.yield()
+        }
+        val preview=matching.single() as ImageView
+        assertEquals(View.VISIBLE,preview.visibility)
+        assertNotNull(preview.drawable)
+        val frame=preview.parent as View
+        val content=frame.parent as ViewGroup
+        assertEquals(3,content.childCount)
+        assertEquals(before,(content.getChildAt(0) as TextView).text.toString())
+        assertSame(frame,content.getChildAt(1))
+        assertEquals(after,(content.getChildAt(2) as TextView).text.toString())
+        assertTrue(preview.performClick())
+        assertEquals("chat-image",value("mode"))
+    }
+
+    @Test fun stopReadAloudDismissesTheDialogAndCancelsPendingAudio() {
+        val requested = CountDownLatch(1)
+        val cancelled = CountDownLatch(1)
+        val releaseResponse = CountDownLatch(1)
+        val transport = OkHttpClient.Builder()
+            .eventListener(object : okhttp3.EventListener() {
+                override fun canceled(call: okhttp3.Call) { cancelled.countDown() }
+            })
+            .addInterceptor { chain ->
+                assertEquals("/api/speak", chain.request().url.encodedPath)
+                requested.countDown()
+                check(releaseResponse.await(3, TimeUnit.SECONDS))
+                throw java.io.IOException("Synthetic read cancelled")
+            }.build()
+        (value("ui") as android.os.Handler).removeCallbacks(value("poll") as Runnable)
+        set("client", BridgeClient("https://watch.invalid", "test", "0".repeat(64), transport))
+        val speak = MainActivity::class.java.getDeclaredMethod("speak", String::class.java)
+            .apply { isAccessible = true }
+        try {
+            speak.invoke(activity, "test-reply")
+            assertTrue(requested.await(2, TimeUnit.SECONDS))
+            val dialog = value("speechDialog") as Dialog
+            assertTrue(dialog.isShowing)
+            assertEquals("正在准备朗读…", (value("speechStatus") as TextView).text)
+            val views = ArrayList<View>()
+            dialog.window!!.decorView.findViewsWithText(views, "停止朗读", View.FIND_VIEWS_WITH_TEXT)
+            assertTrue(views.single().performClick())
+            assertTrue(cancelled.await(2, TimeUnit.SECONDS))
+            assertFalse(dialog.isShowing)
+            assertNull(value("speechPlayback"))
+            assertEquals(0, activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } finally {
+            releaseResponse.countDown()
+        }
+    }
+
     @Test fun leftThenRightSwipeReturnOnePageAndRootSwipeExits() {
         call("settingsPage"); val settings=value("overlay")
         call("inputHelp"); assertEquals("input-help",value("mode"))
@@ -68,6 +209,32 @@ class MainActivityTest {
         assertEquals("chat",value("mode")); assertFalse(activity.isFinishing)
         swipe(left=true)
         assertTrue(activity.isFinishing)
+    }
+
+    @Test fun watchControlKeepsTheComputerAndBackgroundSwitchesIndependent() {
+        val prefs = activity.getSharedPreferences("connection", 0)
+        val store = ComputerProfiles(prefs)
+        val profile = ComputerProfile("test-pc", "测试电脑", "http://127.0.0.1:1", "test", "a".repeat(64))
+        store.save(profile)
+        call("watchControlPage")
+        val scroll = value("activeScroll") as WatchScrollView
+        val list = scroll.getChildAt(0) as ViewGroup
+        val textViews = (0 until list.childCount).mapNotNull { list.getChildAt(it) as? TextView }
+        val main = textViews.filterIsInstance<android.widget.Switch>().single { it.text == "允许此电脑控制" }
+        val background = textViews.filterIsInstance<android.widget.Switch>().single { it.text == "允许后台控制" }
+        val accessibilityStatus = list.findViewWithTag<View>("watch-accessibility-status")
+        assertEquals(View.GONE, accessibilityStatus.visibility)
+        background.performClick()
+        assertTrue(prefs.getBoolean(WatchControl.BACKGROUND_PREFERENCE, false))
+        assertFalse(main.isChecked)
+        main.performClick()
+        assertTrue(prefs.getBoolean(store.stateKey("watchControl:${profile.pin}", profile.id), false))
+        assertEquals(View.VISIBLE, accessibilityStatus.visibility)
+        assertNull(shadowOf(activity).nextStartedActivity)
+        assertTrue(background.isChecked)
+        main.performClick()
+        assertEquals(View.GONE, accessibilityStatus.visibility)
+        assertTrue(prefs.getBoolean(WatchControl.BACKGROUND_PREFERENCE, false))
     }
 
     @Test fun backKeyAndHeaderUseSameStackAndPageRefreshDoesNotDuplicateIt() {
@@ -166,7 +333,7 @@ class MainActivityTest {
         assertEquals("send",button.glyph);assertEquals("next question",input.text.toString())
     }
 
-    @Test fun headerPullDownOpensUsageAndChatBodyDragKeepsScrolling() {
+    @Test fun headerPullDownOpensCompanionAndChatBodyDragKeepsScrolling() {
         fun down(y: Float) {
             layout()
             val time=SystemClock.uptimeMillis()
@@ -175,31 +342,56 @@ class MainActivityTest {
                 activity.dispatchTouchEvent(event);event.recycle()
             }
         }
-        down(40f);assertEquals("usage",value("mode"))
+        down(40f);assertEquals("companion",value("mode"))
         activity.onBackPressed();assertEquals("chat",value("mode"))
         val header=android.graphics.Rect();(value("headerTitles") as View).getGlobalVisibleRect(header)
-        down((header.bottom-4).toFloat());assertEquals("usage",value("mode"))
+        down((header.bottom-4).toFloat());assertEquals("companion",value("mode"))
         activity.onBackPressed();assertEquals("chat",value("mode"))
         down(210f);assertEquals("chat",value("mode"));assertFalse(activity.isFinishing)
     }
 
-    @Test fun pendingChoiceAutomaticallyOpensOneModalAndHeaderCanReopenIt() {
+    @Test fun dismissingPendingChoiceRemovesItsPanelAndKeepsItAvailableFromChatDetails() {
         set("client",BridgeClient("https://watch.invalid","test","0".repeat(64)))
         val item=JSONObject().put("token","a".repeat(64)).put("title","请选择回复")
             .put("questions",JSONArray()).put("actions",JSONArray())
-        set("state",JSONObject().put("connected",true).put("approvals",JSONArray().put(item)))
+        val pending=JSONObject().put("connected",true).put("approvals",JSONArray().put(item))
+        set("state",pending)
+        val root=value("root") as ViewGroup
+        val chatLayers=root.childCount
         call("updateControls");shadowOf(Looper.getMainLooper()).idle()
-        val dialog=value("approvalDialog") as android.app.Dialog
-        assertTrue(dialog.isShowing);assertEquals("approval",value("mode"))
-        dialog.onBackPressed();shadowOf(Looper.getMainLooper()).idle()
-        assertNull(value("approvalDialog"));assertEquals("chat",value("mode"))
-        call("updateControls");shadowOf(Looper.getMainLooper()).idle()
-        assertNull(value("approvalDialog"))
-        assertTrue((value("headerTitles") as View).performClick())
-        assertEquals("context",value("mode"));assertNull(value("approvalDialog"))
+        val question=value("overlay") as View
+        assertSame(root,question.parent)
+        assertEquals(chatLayers+1,root.childCount)
+        assertEquals("approval",value("mode"))
         fun all(v:View):List<View> = listOf(v)+(if(v is ViewGroup)(0 until v.childCount).flatMap { all(v.getChildAt(it)) } else emptyList())
-        all(value("overlay") as View).filterIsInstance<android.widget.TextView>().first { it.text.toString()=="待确认操作" }.performClick()
-        assertTrue((value("approvalDialog") as android.app.Dialog).isShowing)
+        assertTrue(all(question).first { it.contentDescription=="返回上一页" }.performClick())
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull(question.parent);assertNull(value("overlay"))
+        assertEquals(chatLayers,root.childCount)
+        assertEquals("chat",value("mode"))
+        assertEquals(1,pending.getJSONArray("approvals").length())
+
+        controller.pause();controller.resume()
+        set("state",JSONObject().put("approvals",JSONArray()));call("updateControls")
+        set("state",pending);call("updateControls");shadowOf(Looper.getMainLooper()).idle()
+        assertNull(value("overlay"))
+        assertTrue((value("headerTitles") as View).performClick())
+        assertEquals("context",value("mode"))
+        val details=value("overlay") as View
+        all(details).filterIsInstance<android.widget.TextView>().first { it.text.toString()=="待确认操作" }.performClick()
+        val reopened=value("overlay") as View
+        assertSame(root,reopened.parent)
+        pending.getJSONArray("approvals").put(JSONObject(item.toString()).put("token","b".repeat(64)))
+        call("updateControls")
+        swipe(left=true)
+        assertNull(reopened.parent)
+        assertSame(details,value("overlay"))
+        assertEquals("context",value("mode"))
+        activity.onBackPressed();shadowOf(Looper.getMainLooper()).idle()
+        assertNull(value("overlay"));assertEquals(chatLayers,root.childCount)
+        pending.getJSONArray("approvals").put(JSONObject(item.toString()).put("token","c".repeat(64)))
+        call("updateControls");shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("c".repeat(64),value("openApprovalToken"))
     }
     @Test fun newChatFirstOpensProjectPickerWithoutSwitchingTheCurrentDraft() {
         set("sessionId","original-draft")
@@ -315,13 +507,14 @@ class MainActivityTest {
         val input=value("input") as android.widget.EditText;input.setText("keep this draft")
         call("appearancePage")
         fun all(view:View):List<View> = listOf(view)+(if(view is ViewGroup)(0 until view.childCount).flatMap { all(view.getChildAt(it)) } else emptyList())
-        val toggle=all(value("overlay") as View).filterIsInstance<android.widget.TextView>().first { it.text.toString().startsWith("背景：") }
-        toggle.performClick()
+        val background = all(value("overlay") as View).first { it.contentDescription == "聊天背景，龙娘插画" }
+        assertTrue(background.performClick())
+        assertTrue(panelLabels().single { it.text == "纯净阅读" }.performClick())
         assertTrue(prefs.getBoolean("ui.quietBackground",false))
         assertEquals("keep-chat",value("sessionId"));assertEquals("keep this draft",input.text.toString())
         assertEquals("keep-computer",prefs.getString("activeComputer",null))
         call("settingsPage");call("appearancePage")
-        assertTrue(all(value("overlay") as View).filterIsInstance<android.widget.TextView>().any { it.text.toString()=="背景：纯净阅读" })
+        assertTrue(all(value("overlay") as View).filterIsInstance<android.widget.TextView>().any { it.text.toString()=="纯净阅读" })
     }
 
     @Test fun drawerSearchOnlyUsesExtraRowWhenExpandedAndClosingClearsFilter() {
@@ -417,7 +610,7 @@ class MainActivityTest {
         scroll.scrollTo(0,scroll.range())
         assertFalse(scroll.canScrollVertically(1))
         val list=scroll.getChildAt(0) as ViewGroup
-        assertEquals(6,list.childCount)
+        assertTrue((0 until list.childCount).any { list.getChildAt(it).contentDescription?.startsWith("设备控制，") == true })
         val footer=list.getChildAt(list.childCount-1) as android.widget.TextView
         val version=activity.packageManager.getPackageInfo(activity.packageName,0).versionName.orEmpty()
         assertEquals("WatchChat $version".trimEnd(),footer.text.toString())
@@ -431,37 +624,65 @@ class MainActivityTest {
         else listOfNotNull(view as? android.widget.TextView)
 
     @Test @Config(qualifiers="w240dp-h240dp-round-mdpi")
-    fun settingsToggleKeepsTheBottomAndTheSameButton() {
-        call("settingsPage");layout(240)
+    fun displayToggleKeepsTheBottomAndTheSameButton() {
+        call("appearancePage");layout(240)
         val page=value("overlay")
         val scroll=value("activeScroll") as WatchScrollView
         scroll.scrollToEnd()
         val offset=scroll.scrollY
         assertTrue(offset>0)
-        val toggle=panelLabels().first { it.text=="触感反馈：开启" }
-        assertTrue(toggle.performClick());layout(240)
+        val toggle=panelLabels().filterIsInstance<android.widget.Switch>().single { it.text == "触感反馈" }
+        assertTrue(toggle.isChecked)
+        toggle.performClick();layout(240)
         assertSame(page,value("overlay"))
         assertSame(scroll,value("activeScroll"))
         assertEquals(offset,scroll.scrollY)
-        assertEquals("触感反馈：关闭",toggle.text.toString())
+        assertFalse(toggle.isChecked)
         assertFalse(activity.getSharedPreferences("connection",0).getBoolean("ui.haptics",true))
         assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,(value("chatPage") as View).importantForAccessibility)
         activity.onBackPressed()
         assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO,(value("chatPage") as View).importantForAccessibility)
     }
 
-    @Test fun appearanceToggleAndFontPickerPreserveTheParentPanel() {
+    @Test fun settingsCategoriesRouteToTheExpectedControlsAndRefreshSummaryOnReturn() {
+        call("settingsPage")
+        val home = value("overlay")
+        val overview = (value("activeScroll") as WatchScrollView).getChildAt(0) as ViewGroup
+        val speech = overview.findViewWithTag<View>("settings-speech")
+        assertEquals("语音朗读，自动朗读已关闭", speech.contentDescription)
+        assertTrue(speech.performClick())
+        assertEquals("speech-settings", value("mode"))
+        val automatic = panelLabels().filterIsInstance<android.widget.Switch>().single { it.text == "自动朗读" }
+        automatic.performClick()
+        activity.onBackPressed()
+        assertSame(home, value("overlay"))
+        assertEquals("语音朗读，自动朗读已开启", speech.contentDescription)
+
+        assertTrue(overview.findViewWithTag<View>("settings-control").performClick())
+        assertEquals("watch-control", value("mode"))
+        assertFalse(panelLabels().any { it.text == "息屏实时连接" })
+        activity.onBackPressed()
+        assertTrue(overview.findViewWithTag<View>("settings-background").performClick())
+        assertEquals("background-connection", value("mode"))
+        assertTrue(panelLabels().filterIsInstance<android.widget.Switch>().any { it.text == "息屏实时连接" })
+    }
+
+    @Test fun appearancePickersPreserveTheParentPanelAndShowTheCurrentValue() {
         call("settingsPage");call("appearancePage")
-        val page=value("overlay")
-        val background=panelLabels().first { it.text=="背景：龙娘插画" }
+        val page = value("overlay")
+        val list = (value("activeScroll") as WatchScrollView).getChildAt(0) as ViewGroup
+        val background = list.getChildAt(1)
         assertTrue(background.performClick())
-        assertSame(page,value("overlay"))
-        assertEquals("背景：纯净阅读",background.text.toString())
-        val font=panelLabels().first { it.text=="字体：标准" }
+        assertTrue(panelLabels().single { it.text == "龙娘插画" }.isSelected)
+        assertTrue(panelLabels().single { it.text == "纯净阅读" }.performClick())
+        assertSame(page, value("overlay"))
+        assertEquals("聊天背景，纯净阅读", background.contentDescription)
+        val font = list.getChildAt(0)
         assertTrue(font.performClick())
-        assertTrue(panelLabels().first { it.text=="较大" }.performClick())
-        assertSame(page,value("overlay"))
-        assertEquals("字体：较大",font.text.toString())
+        assertTrue(panelLabels().single { it.text == "标准" }.isSelected)
+        assertTrue(panelLabels().single { it.text == "较大" }.performClick())
+        assertSame(page, value("overlay"))
+        assertEquals("聊天字号，较大", font.contentDescription)
     }
 
     @Test fun switchingHistoryTabsAndModelOptionsKeepsEachViewport() {
@@ -488,6 +709,119 @@ class MainActivityTest {
         assertSame(modelsPanel,value("overlay"))
         assertSame(modelsViewport,value("activeScroll"))
         assertSame(save,panelLabels().first { it.text=="保存" })
+    }
+
+    @Test fun horizontalReturnsFollowTheFingerAndKeepTheRevealedPageAttached() {
+        call("settingsPage")
+        val settings = value("overlay") as View
+        call("inputHelp")
+        val tip = value("overlay") as View
+        layout()
+        android.provider.Settings.Global.putFloat(activity.contentResolver,
+            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        val start = SystemClock.uptimeMillis()
+        fun touch(action: Int, x: Float) {
+            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x, 210f, 0)
+            activity.dispatchTouchEvent(event)
+            event.recycle()
+        }
+
+        touch(MotionEvent.ACTION_DOWN, 375f)
+        touch(MotionEvent.ACTION_MOVE, 330f)
+        assertEquals(0f, tip.translationX, .1f)
+        assertNotNull(settings.parent)
+        var detached = false
+        settings.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) = Unit
+            override fun onViewDetachedFromWindow(view: View) { detached = true }
+        })
+        touch(MotionEvent.ACTION_MOVE, 250f)
+        assertEquals(-80f, tip.translationX, .1f)
+        touch(MotionEvent.ACTION_UP, 175f)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(500))
+        assertSame(settings, value("overlay"))
+        assertFalse(detached)
+    }
+
+    @Test fun companionFollowsBothVerticalGesturesAndReversingCancelsTheEntry() {
+        android.provider.Settings.Global.putFloat(activity.contentResolver,
+            android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        val main = shadowOf(Looper.getMainLooper())
+        val start = SystemClock.uptimeMillis()
+        fun touch(action: Int, y: Float) {
+            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, 250f, y, 0)
+            activity.dispatchTouchEvent(event)
+            event.recycle()
+        }
+        touch(MotionEvent.ACTION_DOWN, 25f)
+        touch(MotionEvent.ACTION_MOVE, 65f)
+        val page = value("overlay") as View
+        layout()
+        val initial = page.translationY
+        assertTrue(initial < -300f)
+        touch(MotionEvent.ACTION_MOVE, 120f)
+        assertEquals(initial + 55f, page.translationY, .1f)
+        touch(MotionEvent.ACTION_MOVE, 30f)
+        assertEquals(initial, page.translationY, .1f)
+        touch(MotionEvent.ACTION_UP, 30f)
+        main.idleFor(java.time.Duration.ofMillis(400))
+        assertEquals("chat", value("mode"))
+
+        touch(MotionEvent.ACTION_DOWN, 25f)
+        touch(MotionEvent.ACTION_MOVE, 82f)
+        layout()
+        touch(MotionEvent.ACTION_UP, 180f)
+        main.idleFor(java.time.Duration.ofMillis(500))
+        val open = value("overlay") as View
+        assertEquals("companion", value("mode"))
+        assertEquals(0f, open.translationY, .1f)
+
+        touch(MotionEvent.ACTION_DOWN, 250f)
+        touch(MotionEvent.ACTION_MOVE, 215f)
+        assertEquals(0f, open.translationY, .1f)
+        touch(MotionEvent.ACTION_MOVE, 140f)
+        assertEquals(-75f, open.translationY, .1f)
+        touch(MotionEvent.ACTION_CANCEL, 140f)
+        main.idleFor(java.time.Duration.ofMillis(500))
+        assertSame(open, value("overlay"))
+        assertEquals(0f, open.translationY, .1f)
+
+        touch(MotionEvent.ACTION_DOWN, 250f)
+        touch(MotionEvent.ACTION_MOVE, 184f)
+        touch(MotionEvent.ACTION_UP, 114f)
+        main.idleFor(java.time.Duration.ofMillis(500))
+        assertEquals("chat", value("mode"))
+    }
+
+    @Test fun headerPullOpensCompanionAndUsageLivesInSettings() {
+        fun pull(distance: Float, end: Int = MotionEvent.ACTION_UP) {
+            val start = SystemClock.uptimeMillis()
+            val y = 25f
+            for ((index, action) in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, end).withIndex()) {
+                val event = MotionEvent.obtain(start, start+index*40L, action, 250f, y+index*distance/2, 0)
+                activity.dispatchTouchEvent(event)
+                event.recycle()
+            }
+        }
+
+        pull(45f)
+        assertEquals("chat", value("mode"))
+        pull(190f, MotionEvent.ACTION_CANCEL)
+        assertEquals("chat", value("mode"))
+        pull(190f)
+        assertEquals("companion", value("mode"))
+        val panel = value("overlay") as ViewGroup
+        assertTrue(panel.findViewWithTag<View>("companion-avatar").performClick())
+        assertEquals("好舒服呀。", panel.findViewWithTag<TextView>("companion-caption").text.toString())
+        swipe(left = true)
+        assertEquals("chat", value("mode"))
+        call("settingsPage")
+        val settings = value("overlay") as ViewGroup
+        assertTrue(settings.findViewWithTag<View>("settings-usage").performClick())
+        assertEquals("usage", value("mode"))
+        swipe(left = true)
+        assertEquals("settings", value("mode"))
+        assertSame(settings, value("overlay"))
     }
 
     @Test fun refreshingUsageAndProjectsKeepsTheirExistingPanels() {

@@ -38,6 +38,27 @@ class BridgeClientTest {
         }
     }
 
+    @Test fun imageRequestsOnlySendPairingTokenToTheBridge() {
+        val requests=mutableListOf<Request>()
+        val bridge=BridgeClient("https://watch.invalid","test","0".repeat(64),Call.Factory { request ->
+            requests.add(request)
+            BlockingCall(request,false)
+        })
+        bridge.chatImage("chat & one","message","image","")
+        bridge.chatImage("chat & one","message","image","https://images.example/preview")
+        assertEquals("/api/chat/image",requests[0].url.encodedPath)
+        assertEquals("chat & one",requests[0].url.queryParameter("sessionId"))
+        assertEquals("message",requests[0].url.queryParameter("messageId"))
+        assertEquals("image",requests[0].url.queryParameter("imageId"))
+        assertEquals("Bearer test",requests[0].header("Authorization"))
+        assertEquals("images.example",requests[1].url.host)
+        assertNull(requests[1].header("Authorization"))
+        assertThrows(IllegalArgumentException::class.java) {
+            bridge.chatImage("chat","message","image","http://images.example/preview")
+        }
+        assertEquals(2,requests.size)
+    }
+
     @Test fun leavingForegroundCancelsInFlightReadAndDoesNotReplayOnResume() {
         val calls=java.util.concurrent.CopyOnWriteArrayList<BlockingCall>()
         val bridge=BridgeClient("https://watch.invalid","test","0".repeat(64),Call.Factory { request ->

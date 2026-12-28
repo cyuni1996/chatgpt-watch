@@ -20,6 +20,7 @@ class LanDiscovery(
     private val found: (ConnectionCandidate) -> Unit,
     private val progress: (Int) -> Unit,
     private val finished: (String?) -> Unit,
+    private val preferredAddress: String? = null,
 ) {
     companion object {
         const val SCAN_SECONDS = 15
@@ -103,7 +104,10 @@ class LanDiscovery(
                 fun attr(key:String)=info.attributes[key]?.toString(Charsets.UTF_8) ?: ""
                 val id=attr("id");val pin=attr("pin")
                 val addresses=(attr("ipv4").split(',')+listOfNotNull(info.host?.hostAddress)).distinct()
-                val address=ConnectionAddress.lanAddress(addresses,wifiSubnets()) ?: ""
+                val subnets=wifiSubnets()
+                val preferred=addresses.firstOrNull { "https://$it:${info.port}"==preferredAddress }
+                val address=preferred?.let { ConnectionAddress.lanAddress(listOf(it),subnets) }
+                    ?: ConnectionAddress.lanAddress(addresses,subnets) ?: ""
                 if(id.matches(Regex("[A-Za-z0-9_-]{1,100}")) && pin.matches(Regex("[a-f0-9]{64}")) && address.matches(Regex("[0-9.]+")) && info.port in 1..65535)
                     found(ConnectionCandidate(id,attr("name").take(40).ifBlank { info.serviceName.take(40) },"https://$address:${info.port}",pin,lanProof=attr("pair")))
                 resolve()

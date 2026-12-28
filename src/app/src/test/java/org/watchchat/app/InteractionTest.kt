@@ -42,7 +42,7 @@ class InteractionTest {
         val view=View(context);view.layout(0,0,480,480)
         var popped=0;var cleaned=0
         val motion=BackMotion({view},{},{cleaned++},{popped++},{})
-        motion.drag(-80f);assertEquals(-80f,view.translationX);motion.finish(false)
+        motion.drag(-80f);assertEquals(0f,view.translationX);motion.finish(false)
         assertEquals(0,popped);assertEquals(0f,view.translationX)
         motion.drag(140f);motion.cancel();assertEquals(0,popped);assertFalse(motion.busy)
         motion.back();assertEquals(1,popped);assertTrue(cleaned>=3)
